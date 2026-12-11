@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'">
+<title>Arci</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; }
+  /* bayangan lembut di "lantai" desktop di bawah penyihir */
+  /* panggung = area karakter (bagian bawah jendela); di atasnya ada ruang kosong untuk gelembung sapaan.
+     Tinggi panggung = 480 / 550 dari jendela (lihat RUANG_ATAS di main.js) */
+  #panggung { position: absolute; left: 0; right: 0; bottom: 0; height: 87.2727%; pointer-events: none; }
+  #bayangan { position: absolute; left: 32%; right: 32%; bottom: 3.5%; height: 3.5%;
+    background: radial-gradient(ellipse at center, rgba(0,0,0,.32), rgba(0,0,0,0) 70%);
+    animation: napas 4s ease-in-out infinite; }
+  @keyframes napas { 50% { transform: scaleX(.88); opacity: .75; } }
+  #layar { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  /* video hanya sumber gambar; yang tampil adalah kanvas yang latar hijaunya sudah dibuang */
+  /* gelembung dialog sapaan di ruang kosong di atas topi Arci (tidak menutupi kepala) */
+  /* bawah gelembung = sedikit di atas topi: (RUANG_ATAS 70 + 10,5% × 480) / 550 dari atas jendela ≈ 21,9%;
+     gelembung tumbuh ke atas bila kalimatnya panjang */
+  #gelembung { position: absolute; left: 7%; bottom: 78.1%; width: 86%; box-sizing: border-box;
+    padding: .6em .8em; background: rgba(25,29,39,.95); color: #e0e0e0; border: 1px solid rgba(224,224,224,.35); border-radius: 1.1em;
+    font: 400 10px/1.4 "SF Mono", ui-monospace, Menlo, Monaco, monospace; text-align: left;
+    box-shadow: 0 .3em .8em rgba(0,0,0,.28); pointer-events: none;
+    opacity: 0; transform: translateY(.6em) scale(.85); transform-origin: 50% 100%;
+    transition: opacity .25s ease, transform .3s cubic-bezier(.3,1.5,.5,1); }
+  #gelembung.tampil { opacity: 1; transform: none; }
+  #gelembung::after { content: ""; position: absolute; left: calc(50% - .4em); bottom: -.55em; width: .8em; height: .8em;
+    background: rgb(25,29,39); border: solid rgba(224,224,224,.35); border-width: 0 1px 1px 0; transform: rotate(45deg); }
+  /* avatar Claude: karakter piksel yang digambar langsung (tanpa video) */
+  #piksel { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; display: none; }
+  body.claude #piksel { display: block; }
+  body.claude #layar { display: none; }
+  body.claude #bayangan { left: 22%; right: 22%; }
+  video { position: absolute; left: 0; top: 0; width: 2px; height: 2px; opacity: 0; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="panggung">
+  <div id="bayangan"></div>
+  <canvas id="layar" width="478" height="850"></canvas>
+  <canvas id="piksel"></canvas>
+</div>
+<div id="gelembung"></div>
+<video id="a" muted playsinline preload="auto"></video>
+<video id="b" muted playsinline preload="auto"></video>
+<script>
+// Klip "arc-berdiri" direkam di depan layar hijau (MP4 tanpa transparansi).
+// Latar hijau dibuang langsung di kartu grafis (WebGL) setiap bingkai.
+const FOLDER = 'arc-berdiri/';
+const KEMBALI = 0.4;     // detik sebelum klip habis untuk menyambung ke klip berikutnya
+const SILANG = 380;      // lama peralihan silang antar-klip (ms)
+// bagian klip yang diulang selama keadaan itu berlangsung (detik a..b); b = null berarti seluruh klip.
+// Setiap klip mulai dan berakhir pada pose berdiri netral, jadi bagian di luar a..b adalah gerak masuk/keluar.
+const ULANG = {
+  'diam':         { a: 0,   b: null },
+  'berpikir':     { a: 2.0, b: 5.0 },
+  'mengetik':     { a: 2.0, b: 5.5 },
+  'melambai':     { a: 0,   b: null },
+  'menari-pelan': { a: 1.0, b: 11.08 },   // dua tarian pelan disambung (klip 12,5 dtk); kedua ujung pose diam
+  'menari-ceria': { a: 1.5, b: 5.5 },
+};
+// titik di tengah klip tempat Arci sudah kembali ke pose diam: boleh berpindah keadaan di sini
+// tanpa menunggu klip habis. Rentang [mulai, akhir]: selama peralihan silang (SILANG) klip lama masih
+// berputar, jadi setelah 'mulai' harus ada ±0,4 dtk pose diam (klip menari-pelan gabungan punya dua titik diam)
+const KELUAR = { 'menari-pelan': [[4.3, 4.38], [11.25, 11.5]] };
+function diTitikKeluar(k, t) { return (KELUAR[k] || []).some(([a, b]) => t >= a && t < b); }
+const KERJA = new Set(['berpikir', 'mengetik']);
+const TARI = { 'menari-pelan': ULANG['menari-pelan'], 'menari-ceria': ULANG['menari-ceria'] };
+
+let aktif = document.getElementById('a');
+let cadangan = document.getElementById('b');
+let klipSekarang = null, beralih = false;
+let sedangSekali = false;      // klip sekarang klip sekali-putar (mengangguk, bingung, menari-ceria saat selesai, …)
+let sekali = null;             // klip sekali-putar yang menunggu giliran
+let mulaiKlip = 0;             // waktu klip sekarang mulai (untuk jeda minimum antar-keadaan kerja)
+let keadaanAgen = 'diam';      // dari Claude Code (lewat hook)
+let keadaanTanya = null;       // dari jendela "Tanya penyihir"
+const peralihan = { baru: null, mulai: 0 };
+
+function sasaran() {
+  const k = keadaanTanya || keadaanAgen;
+  if (k === 'diam' && dengar.musik) return pilihTari();     // tak ada tugas + ada lagu: menari
+  return k;
+}
+
+function putar(nama, mulai = 0, sekaliPutar = false) {
+  if (beralih) return;
+  beralih = true;
+  // catatan pergantian klip (teman-arc.log) untuk memeriksa transisi: klip lama@detik -> klip baru@detik
+  console.log(`[klip] ${klipSekarang || '-'}@${(aktif.currentTime || 0).toFixed(2)} -> ${nama}@${mulai.toFixed(2)}${sekaliPutar ? ' (sekali)' : ''}`);
+  const baru = cadangan, lama = aktif;
+  const src = FOLDER + nama + '.mp4';
+  if (!baru.src.endsWith(src)) baru.src = src;
+  baru.currentTime = mulai;
+  baru.play().then(() => {
+    peralihan.baru = baru; peralihan.mulai = 0;              // mulai dihitung saat bingkai pertama siap
+    peralihan.selesai = () => {
+      lama.pause();
+      aktif = baru; cadangan = lama; klipSekarang = nama;
+      sedangSekali = sekaliPutar; mulaiKlip = performance.now();
+      peralihan.baru = null; beralih = false;
+    };
+  }).catch(e => { console.log('gagal memutar ' + nama + ': ' + e.message); beralih = false; });
+}
+
+// dipanggil setiap bingkai: memilih klip berikutnya sesuai keadaan
+function atur() {
+  const v = aktif, d = v.duration, t = v.currentTime;
+  if (!d || beralih) return;
+  const s = sasaran();
+  const akhir = t > d - KEMBALI;
+  if (sekali) { const n = sekali; sekali = null; return putar(n, 0, true); }
+  if (sedangSekali) { if (akhir || s === 'melambai') putar(s); return; }   // butuh persetujuan: langsung melambai
+  if (klipSekarang !== s) {
+    if (s === 'diam' || TARI[s]) {                       // peralihan tenang: biarkan gerak keluar selesai
+      if (klipSekarang === 'diam' || akhir || diTitikKeluar(klipSekarang, t)) putar(s);
+    } else if (KERJA.has(s) && KERJA.has(klipSekarang)) { // berpikir <-> mengetik: silang langsung ke bagian ulang
+      if (performance.now() - mulaiKlip > 2000 || akhir) putar(s, ULANG[s].a);
+    } else putar(s);                                     // mulai bekerja / melambai: segera
+    return;
+  }
+  const u = ULANG[s] || { a: 0, b: null };
+  if (u.b != null ? t > u.b : akhir) putar(s, u.a);
+}
+
+// ---------------------------------------------------------------- pembuang latar hijau (WebGL)
+const kanvasGL = document.getElementById('layar');
+const gl = kanvasGL.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false });
+function buatShader(jenis, kode) {
+  const sh = gl.createShader(jenis); gl.shaderSource(sh, kode); gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) console.log('shader: ' + gl.getShaderInfoLog(sh));
+  return sh;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, buatShader(gl.VERTEX_SHADER,
+  'attribute vec2 p; varying vec2 uv; void main(){ uv = vec2((p.x+1.0)*0.5, (1.0-p.y)*0.5); gl_Position = vec4(p,0.0,1.0); }'));
+gl.attachShader(prog, buatShader(gl.FRAGMENT_SHADER, `
+  precision mediump float;
+  varying vec2 uv; uniform sampler2D A, B; uniform float f;
+  vec4 kunci(vec4 c) {
+    float d = c.g - max(c.r, c.b);                      // seberapa "hijau layar" piksel ini
+    float a = 1.0 - smoothstep(0.045, 0.10, d);
+    vec3 w = c.rgb; w.g = min(w.g, max(w.r, w.b) + 0.01); // buang pantulan hijau di tepi rambut/kulit
+    return vec4(w * a, a);
+  }
+  void main() { gl_FragColor = mix(kunci(texture2D(A, uv)), kunci(texture2D(B, uv)), f); }`));
+gl.linkProgram(prog); gl.useProgram(prog);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+const lokP = gl.getAttribLocation(prog, 'p');
+gl.enableVertexAttribArray(lokP); gl.vertexAttribPointer(lokP, 2, gl.FLOAT, false, 0, 0);
+const tekstur = [0, 1].map(i => {
+  const tx = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, tx);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+  return tx;
+});
+gl.uniform1i(gl.getUniformLocation(prog, 'A'), 0);
+gl.uniform1i(gl.getUniformLocation(prog, 'B'), 1);
+const lokF = gl.getUniformLocation(prog, 'f');
+function unggah(i, v) {
+  if (v.readyState < 2) return false;
+  gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, tekstur[i]);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v);
+  return true;
+}
+function gambar() {
+  if (aktif.videoWidth && (kanvasGL.width !== aktif.videoWidth || kanvasGL.height !== aktif.videoHeight)) {
+    kanvasGL.width = aktif.videoWidth; kanvasGL.height = aktif.videoHeight;
+  }
+  gl.viewport(0, 0, kanvasGL.width, kanvasGL.height);
+  unggah(0, aktif);
+  let f = 0;
+  const p = peralihan;
+  if (p.baru && unggah(1, p.baru)) {
+    if (!p.mulai) p.mulai = performance.now();
+    f = Math.min(1, (performance.now() - p.mulai) / SILANG);
+    if (f >= 1) { p.selesai(); f = 0; unggah(0, aktif); }
+  }
+  gl.uniform1f(lokF, f);
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+
+function detak() {
+  if (AVATAR === 'claude') { gambarPiksel(); aturPiksel(); } else { gambar(); atur(); }
+  requestAnimationFrame(detak);
+}
+
+// --- deteksi apakah kursor berada di atas tubuh (bukan di latar yang sudah dibuang) ---
+const kanvas = document.createElement('canvas'); kanvas.width = kanvas.height = 1;
+const ktx = kanvas.getContext('2d', { willReadFrequently: true });
+let kenaTerakhir = null, menyeret = false;
+function diAtasTubuh(x, y) {
+  if (AVATAR === 'claude') return diAtasPiksel(x, y);
+  const v = aktif; if (!v.videoWidth) return false;
+  const kotak = kanvasGL.getBoundingClientRect();          // karakter hanya di panggung (bagian bawah)
+  if (x < kotak.left || x >= kotak.right || y < kotak.top || y >= kotak.bottom) return false;
+  const sx = (x - kotak.left) / kotak.width * v.videoWidth, sy = (y - kotak.top) / kotak.height * v.videoHeight;
+  ktx.drawImage(v, sx, sy, 1, 1, 0, 0, 1, 1);
+  const [r, g, b] = ktx.getImageData(0, 0, 1, 1).data;
+  return (g - Math.max(r, b)) / 255 < 0.07;
+}
+function setKena(v) { if (v !== kenaTerakhir) { kenaTerakhir = v; arc.kena(v); } }
+
+let tekan = null, tundaKlik = null;
+addEventListener('mousemove', e => {
+  if (menyeret) return;
+  if (tekan && Math.hypot(e.screenX - tekan.x, e.screenY - tekan.y) > 4) {
+    menyeret = true; arc.seretMulai(); return;
+  }
+  setKena(diAtasTubuh(e.clientX, e.clientY));
+});
+addEventListener('mousedown', e => { if (e.button === 0) tekan = { x: e.screenX, y: e.screenY }; });
+addEventListener('mouseup', e => {
+  if (e.button !== 0) return;
+  if (menyeret) { arc.seretSelesai(); menyeret = false; }
+  else if (tekan) {
+    if (e.detail >= 2) { clearTimeout(tundaKlik); arc.bukaTanya(); }        // klik dua kali: tanya
+    else tundaKlik = setTimeout(() => {
+      if ((klipSekarang === 'diam' || klipSekarang === 'tidur' || klipSekarang === 'berjalan') && (!sedangSekali || klipSekarang === 'berjalan')) {
+        const r = Math.random();
+        if (AVATAR !== 'claude') sekali = 'melambai';
+        else if (klipSekarang === 'tidur' || r < 0.35) sekali = 'kaget';        // dibangunkan / dikejutkan
+        else sekali = r < 0.65 ? 'berputar' : 'melambai';
+      }
+      sapa();
+    }, 280);
+  }
+  tekan = null;
+});
+addEventListener('mouseleave', () => { if (!menyeret) setKena(false); });
+addEventListener('contextmenu', e => { e.preventDefault(); arc.menu(); });
+
+arc.onAksi(nama => { sekali = nama; if (nama === 'melambai') sapa(); });                       // dari menu: diputar sekali
+arc.onTanya(tahap => {
+  if (tahap === 'mulai') keadaanTanya = 'berpikir';
+  else { keadaanTanya = null; sekali = tahap === 'selesai' ? 'mengangguk' : 'bingung'; }
+});
+// keadaan agen Claude Code (dikirim main.js dari hook)
+arc.onAgen(({ keadaan, sekali: s }) => {
+  if (keadaan) keadaanAgen = keadaan;
+  if (s) sekali = s;
+});
+
+
+// ---------------------------------------------------------------- menari ikut musik
+// Penyihir "mendengar" suara Mac, mengukur kerasnya dan ketukannya (tempo),
+// lalu memilih tari pelan (< 105 ketukan/menit) atau tari ceria.
+const dengar = { aktif: false, musik: false, bpm: 0, ceria: false, suara: [], ctx: null, stream: null, timer: null };
+
+function pilihTari() {
+  // sedikit "lengket" supaya tidak berganti-ganti tarian pada tempo di sekitar ambang
+  // keputusan sudah diratakan atas 15 detik terakhir (lihat RATA di bawah)
+  return dengar.ceria ? 'menari-ceria' : 'menari-pelan';
+}
+
+async function mulaiDengar() {
+  if (dengar.aktif) return;
+  try {
+    const st = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+    st.getVideoTracks().forEach(tr => { tr.enabled = false; tr.applyConstraints({ frameRate: 1 }).catch(() => {}); });
+    console.log('[dengar] jalur suara:', st.getAudioTracks().length);
+    if (!st.getAudioTracks().length) { st.getTracks().forEach(tr => tr.stop()); return; }
+    const ctx = new AudioContext();
+    const an = ctx.createAnalyser(); an.fftSize = 1024; an.smoothingTimeConstant = 0;
+    ctx.createMediaStreamSource(st).connect(an);
+    Object.assign(dengar, { aktif: true, ctx, stream: st });
+    const frek = new Uint8Array(an.frequencyBinCount), gel = new Uint8Array(an.fftSize);
+    const DT = 0.025, N = Math.round(6 / DT);             // 6 detik terakhir, sampel tiap 25 ms
+    const onset = new Float32Array(N); let i = 0, bawahLalu = 0;
+    const keras = []; let hitung = 0;
+    dengar.timer = setInterval(() => {
+      an.getByteFrequencyData(frek); an.getByteTimeDomainData(gel);
+      // perubahan spektrum (bas, vokal, piano, drum) -> penanda ketukan
+      let bawah = 0; for (let k = 1; k <= 60; k++) bawah += Math.max(0, frek[k] - (dengar.lalu ? dengar.lalu[k] : 0));
+      dengar.lalu = Uint8Array.from(frek);
+      onset[i % N] = bawah; bawahLalu = bawah; i++;
+      let rms = 0; for (let k = 0; k < gel.length; k++) { const v = (gel[k] - 128) / 128; rms += v * v; }
+      rms = Math.sqrt(rms / gel.length);
+      dengar.puncak = Math.max(dengar.puncak || 0, rms);
+      if (++hitung % 40) return;                                            // dinilai tiap 1 detik
+      keras.push(dengar.puncak > 0.01); dengar.puncak = 0; if (keras.length > 4) keras.shift();
+      // autokorelasi: cari jarak antar-ketukan yang paling berulang (0,4–1,0 detik)
+      const urut = Array.from({ length: N }, (_, k) => onset[(i + k) % N]);
+      const rata = urut.reduce((a, b) => a + b, 0) / N;
+      const x = urut.map(v => v - rata);
+      let r0 = 0; for (const v of x) r0 += v * v;
+      let terbaik = 0, lagTerbaik = 0;
+      for (let lag = Math.round(0.4 / DT); lag <= Math.round(1.0 / DT); lag++) {
+        let r = 0; for (let k = lag; k < N; k++) r += x[k] * x[k - lag];
+        if (r > terbaik) { terbaik = r; lagTerbaik = lag; }
+      }
+      // hindari salah hitung dua kali lipat: kalau ketukan setengah lebih lambat hampir sama kuat, pakai yang lambat
+      const lag2 = lagTerbaik * 2;
+      if (lag2 <= Math.round(1.0 / DT)) {
+        let r2 = 0; for (let k = lag2; k < N; k++) r2 += x[k] * x[k - lag2];
+        if (r2 > 0.7 * terbaik) lagTerbaik = lag2;
+      }
+      const kekuatan = r0 > 0 ? terbaik / r0 : 0;
+      const berirama = kekuatan > 0.15;
+      // suara yang terus terdengar 4 detik = musik; lagu lembut tanpa ketukan jelas -> tari pelan
+      dengar.musik = keras.length === 4 && keras.every(Boolean);
+      dengar.bpm = berirama ? Math.round(60 / (lagTerbaik * DT)) : 80;
+      // RATA: tempo satu detik sering melompat (mis. 65 <-> 133 pada lagu yang sama).
+      // Setiap detik yang berirama memberi "suara" ceria/pelan seberat kekuatan iramanya;
+      // tarian baru berganti bila 70% suara 15 detik terakhir memilih jenis lain.
+      dengar.suara.push(berirama ? { ceria: dengar.bpm >= 105, w: kekuatan } : null);
+      if (dengar.suara.length > 15) dengar.suara.shift();
+      if (!dengar.musik) dengar.suara.length = 0;                          // lagu berhenti: mulai dari nol
+      let wCeria = 0, wTotal = 0;
+      for (const v of dengar.suara) if (v) { wTotal += v.w; if (v.ceria) wCeria += v.w; }
+      const porsi = wTotal ? wCeria / wTotal : 0;                          // tanpa ketukan jelas -> tari pelan
+      if (dengar.suara.filter(Boolean).length < 3) dengar.ceria = porsi >= 0.5;   // awal lagu: ikut mayoritas
+      else if (porsi >= 0.7) dengar.ceria = true;
+      else if (porsi <= 0.3) dengar.ceria = false;
+      if (hitung % 200 === 0) console.log(`[dengar] musik=${dengar.musik} bpm=${dengar.bpm} irama=${kekuatan.toFixed(2)} ceria=${porsi.toFixed(2)}->${dengar.ceria} keras=${keras.join(',')}`);
+    }, DT * 1000);
+  } catch (e) { console.log('tidak bisa mendengar suara Mac:', e.message); }
+}
+
+function hentikanDengar() {
+  clearInterval(dengar.timer);
+  if (dengar.stream) dengar.stream.getTracks().forEach(tr => tr.stop());
+  if (dengar.ctx) dengar.ctx.close();
+  Object.assign(dengar, { aktif: false, musik: false, ceria: false, suara: [], ctx: null, stream: null, timer: null });
+}
+
+arc.onMusik(v => v ? mulaiDengar() : hentikanDengar());
+arc.setelanMusik().then(v => { if (v) setTimeout(mulaiDengar, 3000); });
+
+// ---------------------------------------------------------------- gelembung dialog sapaan
+function sapaan() {
+  const j = new Date().getHours();
+  const waktu = j >= 4 && j < 11 ? 'pagi' : j >= 11 && j < 15 ? 'siang' : j >= 15 && j < 18 ? 'sore' : 'malam';
+  const umum = [`Halo! Saya ${AVATAR === 'claude' ? 'Claude' : 'Arci'}. Ada yang bisa dibantu?`, 'Hai! Apa yang bisa saya bantu hari ini?', 'Halo! Mau saya bantu apa?'];
+  const khusus = [`Selamat ${waktu}! Ada yang bisa saya bantu?`, `Halo, selamat ${waktu}!`, `Selamat ${waktu}! Apa yang bisa saya bantu?`];
+  return pilihAcak(Math.random() < 0.6 ? khusus : umum);
+}
+let sapaanTerakhir = '';
+function pilihAcak(daftar) {
+  const d = daftar.filter(t => t !== sapaanTerakhir);
+  return sapaanTerakhir = d[Math.floor(Math.random() * d.length)];
+}
+const gelembung = document.getElementById('gelembung');
+let timerGelembung = null;
+function sapa(teks = sapaan(), lama = 5000) {
+  clearTimeout(timerGelembung);
+  gelembung.textContent = teks;
+  gelembung.classList.add('tampil');
+  timerGelembung = setTimeout(() => gelembung.classList.remove('tampil'), lama);
+}
+
+// ---------------------------------------------------------------- avatar Claude (karakter piksel)
+// Dipilih lewat menu "Avatar". Tidak memakai video: setiap bingkai digambar dari kotak-kotak piksel.
+// Satuan gambar = 1 "piksel besar" (u). Karakter 18 × 12 satuan: telinga 1 + badan 16 + telinga 1,
+// badan 9 tinggi, celah 1, kaki 2. Baris 0 = puncak kepala saat diam, baris 12 = lantai.
+let AVATAR = 'arci';
+const piksel = document.getElementById('piksel');
+const pctx = piksel.getContext('2d');
+const ORANYE = '#D97757', GELAP = '#141413', TERANG = '#FAF9F5';
+// lama klip sekali-putar (detik)
+const LAMA_SEKALI = { melambai: 2.4, mengangguk: 1.4, bingung: 2.2, 'menari-ceria': 3.2, 'menari-pelan': 4,
+  berpikir: 3, mengetik: 3, diam: 1, berputar: 1.25, melompat: 1.3, meregang: 1.6, 'lihat-sekeliling': 2.6, kaget: 1.0, berjalan: 99 };
+const ISENG = [['berputar', 0.3], ['lihat-sekeliling', 0.25], ['berjalan', 0.2], ['melompat', 0.15], ['meregang', 0.1]];
+const TIDUR_MS = 2 * 60 * 1000;      // tanpa kegiatan selama ini -> tertidur
+const pk = { u: 10, ox: 0, by: 0, mulai: performance.now(), iseng: performance.now() + 12000,
+  aktifTerakhir: performance.now(), kursor: null };
+arc.onKursor(k => { pk.kursor = { x: k.x, y: k.y, t: performance.now() }; });
+const HURUF = {
+  '?': ['0110', '1001', '0001', '0010', '0100', '0000', '0100'],
+  '♪': ['00110', '00101', '00100', '00100', '11100', '11100'],
+  'Z': ['1111', '0001', '0010', '0100', '1000', '1111'],
+  '!': ['11', '11', '11', '11', '00', '11'],
+};
+
+function ukurPiksel() {
+  const r = piksel.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+  piksel.width = Math.round(r.width * dpr); piksel.height = Math.round(r.height * dpr);
+  pk.u = Math.max(4, Math.floor(piksel.width * 0.62 / 18 / 2) * 2);     // genap: setengah satuan tetap tajam
+  pk.ox = Math.round((piksel.width - 18 * pk.u) / 2);
+  pk.by = Math.round(piksel.height * 0.955);
+  // gelembung sapaan tepat di atas kepala (sisakan ruang untuk lompatan dan tanda "?")
+  const atasKepala = r.top + (pk.by - 19 * pk.u) / dpr;
+  gelembung.style.bottom = Math.round(innerHeight - atasKepala) + 'px';
+}
+
+// berjalan: jendela digeser pelan oleh main.js; di sini hanya gerak kaki dan arah pandang
+function mulaiJalan() {
+  pk.jalan = { arah: 0 };
+  const jarak = (80 + Math.random() * 140) * (Math.random() < 0.5 ? -1 : 1);
+  arc.jalan(jarak).then(a => { if (!pk.jalan) return; if (a) pk.jalan.arah = a; else pk.jalan = null; },
+                        () => { pk.jalan = null; });
+}
+arc.onJalanSelesai(() => { pk.jalan = null; });
+
+function putarPiksel(nama, sekaliPutar = false) {
+  if (klipSekarang === 'berjalan' && nama !== 'berjalan' && pk.jalan) arc.jalanBerhenti();
+  if (nama === 'berjalan') mulaiJalan();
+  if (nama === 'diam') pk.iseng = performance.now() + 8000 + Math.random() * 14000;   // jeda sebelum iseng berikutnya
+  console.log(`[klip] ${klipSekarang || '-'}@${((performance.now() - pk.mulai) / 1000).toFixed(2)} -> ${nama}${sekaliPutar ? ' (sekali)' : ''}`);
+  klipSekarang = nama; sedangSekali = sekaliPutar;
+  pk.mulai = mulaiKlip = performance.now();
+}
+
+// sama dengan atur() untuk video, tetapi tanpa menunggu klip habis
+function aturPiksel() {
+  const kini = performance.now(), t = (kini - pk.mulai) / 1000;
+  let s = sasaran();
+  if (s !== 'diam' || sekali || menyeret) pk.aktifTerakhir = kini;
+  if (s === 'diam' && kini - pk.aktifTerakhir > TIDUR_MS) s = 'tidur';
+  if (sekali) { const n = sekali; sekali = null; return putarPiksel(n, true); }
+  if (sedangSekali && klipSekarang === 'berjalan') {                          // selesai saat jendela berhenti bergeser
+    if (!pk.jalan) putarPiksel(s);
+    else if (s !== 'diam' || menyeret) arc.jalanBerhenti();                  // ada tugas / diseret: berhenti berjalan
+    return;
+  }
+  if (sedangSekali) {
+    if (t >= (LAMA_SEKALI[klipSekarang] || 2) || (s === 'melambai' && klipSekarang !== 'melambai')) putarPiksel(s);
+    return;
+  }
+  if (klipSekarang === 'tidur' && s !== 'tidur') return putarPiksel('meregang', true);   // bangun: meregang dulu
+  if (klipSekarang !== s) { pk.iseng = kini + 6000 + Math.random() * 8000; return putarPiksel(s); }
+  // tidak ada tugas: sesekali iseng sendiri (berputar, melompat, meregang, melihat sekeliling)
+  if (s === 'diam' && kini > pk.iseng) {
+    pk.iseng = kini + 8000 + Math.random() * 14000;
+    let r = Math.random(), pilih = ISENG[0][0];
+    for (const [n, w] of ISENG) { if ((r -= w) < 0) { pilih = n; break; } }
+    putarPiksel(pilih, true);
+  }
+}
+
+function diAtasPiksel(x, y) {
+  const r = piksel.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+  const sx = (x - r.left) * dpr, sy = (y - r.top) * dpr, u = pk.u;
+  return sx >= pk.ox - u && sx < pk.ox + 19 * u && sy >= pk.by - 13 * u && sy < pk.by;
+}
+
+const acak = n => { const v = Math.sin(n * 127.1 + 311.7) * 43758.5453; return v - Math.floor(v); };
+const tangga = (v, langkah = 0.5) => Math.round(v / langkah) * langkah;    // gerak patah-patah khas piksel
+
+// pose dasar; setiap keadaan mengubah sebagian
+function pose(nama, t, T) {
+  const p = { dx: 0, dy: 0, bw: 16, bh: 9, mata: { dx: 0, dy: 0, h: 2, jenis: 'biasa' }, mataKanan: null,
+    telL: 0, telR: 0, lambai: -1, kaki: [0, 0, 0, 0], kakiIkut: false, tambahan: [] };
+  const kedip = (T % 4.3) < 0.13;
+  const bpm = dengar.bpm || 90;
+  switch (nama) {
+    case 'diam': {
+      p.bh = Math.sin(T * 2 * Math.PI / 2.6) > 0 ? 9 : 8.5;                 // bernapas
+      const l = T % 11;
+      if (l > 6 && l < 7.8) p.mata.dx = 0.5; else if (l > 7.8 && l < 9.4) p.mata.dx = -0.5;   // melirik
+      if (kedip) p.mata.jenis = 'kedip';
+      break;
+    }
+    case 'berpikir': {
+      p.mata.dx = 0.5; p.mata.dy = -1;                                       // melihat ke atas
+      p.dx = tangga(Math.sin(t * 1.3) * 0.6);
+      p.telR = -1;
+      if (kedip) p.mata.jenis = 'kedip';
+      const n = Math.floor(t * 2.5) % 4;                                      // titik . .. ...
+      for (let i = 0; i < Math.min(n, 3); i++) p.tambahan.push(['kotak', 13.5 + i * 1.5, -2 - i * 0.5, 1, 1, ORANYE]);
+      break;
+    }
+    case 'mengetik': {
+      const k = Math.floor(T * 9), ket = acak(k);
+      p.mata.dy = 1; p.mata.h = 1.5;                                          // menatap papan ketik
+      p.telL = ket < 0.5 ? 1 : 0; p.telR = ket < 0.5 ? 0 : 1;                 // "tangan" mengetuk bergantian
+      p.bh = k % 4 === 0 ? 8.5 : 9;
+      p.tambahan.push(['papan', Math.floor(acak(k + 7) * 8)]);
+      for (let j = 0; j < 3; j++) {                                           // huruf-huruf kecil melayang naik
+        const f = T * 1.2 + j / 3, ph = f % 1, x = 2 + Math.floor(acak(Math.floor(f) * 3 + j) * 13);
+        p.tambahan.push(['kotak', x, 8 - ph * 7, 0.5, 0.5, j % 2 ? ORANYE : TERANG, 1 - ph]);
+      }
+      break;
+    }
+    case 'melambai': {
+      if (t < 0.4) p.dy = -tangga(Math.sin(Math.PI * t / 0.4) * 1.5);        // melompat kecil
+      p.kakiIkut = true;
+      p.mata.jenis = 'senang';
+      p.lambai = Math.floor(t / 0.22) % 2;                                    // telinga kanan jadi tangan melambai
+      break;
+    }
+    case 'mengangguk': {
+      const ph = t / 0.6;
+      const s = ph < 2 ? Math.sin(Math.PI * (ph % 1)) : 0;
+      p.bh = 9 - tangga(s * 1.5); p.mata.dy = s > 0.4 ? 1 : 0;
+      if (s > 0.4) p.mata.jenis = 'senang';
+      break;
+    }
+    case 'bingung': {
+      p.dx = t < 1.3 ? tangga(Math.sin(t * 2 * Math.PI * 2) * 0.8) : 0;    // menggeleng
+      p.telL = 1; p.telR = 1;                                                 // telinga turun
+      p.mataKanan = { h: 1, dy: 0.5 };                                        // satu mata menyipit
+      const muncul = Math.min(1, t / 0.25);
+      p.tambahan.push(['huruf', '?', 7.5, -4.5 - muncul * 1 + Math.round(Math.sin(t * 6)) * 0.5, 0.5, ORANYE]);
+      break;
+    }
+    case 'menari-pelan': {
+      const ketuk = 60 / bpm, ay = Math.sin(2 * Math.PI * T / (2 * ketuk));
+      p.dx = tangga(ay);
+      p.kaki = ay > 0.4 ? [-0.5, -0.5, 0, 0] : ay < -0.4 ? [0, 0, -0.5, -0.5] : [0, 0, 0, 0];
+      p.telL = ay > 0 ? -1 : 0; p.telR = ay > 0 ? 0 : -1;
+      p.bh = (T / ketuk) % 1 < 0.2 ? 8.5 : 9;
+      p.mata.jenis = (T % 5) < 3 ? 'senang' : kedip ? 'kedip' : 'biasa';
+      nada(p, T, 0.35);
+      break;
+    }
+    case 'berputar': {                                                       // berputar satu kali sambil melompat kecil
+      const f = Math.min(1, t / 1.1), e = f < 0.5 ? 2 * f * f : 1 - 2 * (1 - f) * (1 - f);
+      const c = Math.cos(2 * Math.PI * e);
+      p.bw = Math.max(2, Math.round(8 * Math.abs(c)) * 2);                   // badan menyempit = tampak samping
+      p.kakiSkala = Math.max(0.15, Math.abs(c));
+      p.belakang = c < 0; p.tanpaTelinga = p.bw < 6;
+      p.dy = -tangga(Math.sin(Math.PI * f) * 2); p.kakiIkut = true;
+      p.mata.jenis = 'senang';
+      if (f > 0.15 && f < 0.85) for (const sisi of [-1, 1]) {                // garis angin
+        p.tambahan.push(['kotak', 9 + sisi * (p.bw / 2 + 2) - 0.75, 3 + p.dy, 1.5, 0.5, ORANYE, 0.5]);
+        p.tambahan.push(['kotak', 9 + sisi * (p.bw / 2 + 3) - 0.5, 6 + p.dy, 1, 0.5, ORANYE, 0.35]);
+      }
+      break;
+    }
+    case 'melompat': {
+      const n = Math.floor(t / 0.65), ph = (t / 0.65) % 1;
+      const tinggi = n > 1 || ph < 0.2 ? 0 : Math.sin(Math.PI * (ph - 0.2) / 0.8) * 3;
+      p.dy = -tangga(tinggi); p.kakiIkut = true;
+      if (n <= 1 && ph < 0.2) { p.bh = 8; p.bw = 18; } else if (tinggi > 1.8) { p.bh = 10; p.bw = 14; }
+      if (tinggi > 0.5) { p.telL = -1; p.telR = -1; p.kaki = [0, -0.5, -0.5, 0]; }
+      p.mata.jenis = 'senang';
+      break;
+    }
+    case 'meregang': {
+      const s = Math.sin(Math.PI * Math.min(1, t / 1.5));
+      p.bh = 9 + tangga(s * 2); p.bw = 16 - Math.round(s) * 2;
+      p.telL = p.telR = -Math.round(s * 3);
+      p.mata.jenis = s > 0.3 ? 'kedip' : 'biasa';
+      break;
+    }
+    case 'lihat-sekeliling': {
+      if (t < 0.8) { p.mata.dx = -1; p.dx = -0.5; }
+      else if (t < 1.7) { p.mata.dx = 1; p.dx = 0.5; }
+      else if (t < 2.0) p.mata.dy = -0.5;
+      if (t > 2.2 && t < 2.35) p.mata.jenis = 'kedip';
+      break;
+    }
+    case 'berjalan': {
+      const a = (pk.jalan && pk.jalan.arah) || 0, k = Math.floor(T * 6) % 2;
+      p.kaki = k ? [-0.5, 0, -0.5, 0] : [0, -0.5, 0, -0.5];                  // melangkah bergantian
+      p.dy = k ? -0.5 : 0;
+      p.dx = a * 0.5; p.mata.dx = a;                                          // condong & menatap arah jalan
+      p.telL = k ? -0.5 : 0.5; p.telR = -p.telL;                              // "tangan" berayun
+      if (a) for (let j = 0; j < 2; j++) {                                    // debu kecil di belakang
+        const f = (T * 1.5 + j / 2) % 1;
+        p.tambahan.push(['kotak', (a > 0 ? 0 : 17.5) - a * f * 2, 11.5 - f, 0.5, 0.5, '#B0AEA5', (1 - f) * 0.7]);
+      }
+      break;
+    }
+    case 'kaget': {
+      const loncat = t < 0.35 ? Math.sin(Math.PI * t / 0.35) * 2 : 0;
+      p.dy = -tangga(loncat); p.kakiIkut = true;
+      if (t < 0.35) { p.bh = 10; p.bw = 14; } else if (t < 0.47) { p.bh = 8; p.bw = 18; }
+      p.mata.jenis = 'kaget';
+      if (t < 0.6) { p.telL = p.telR = -2; p.kaki = [0, -0.5, -0.5, 0]; }
+      p.tambahan.push(['huruf', '!', 8.5, -5 + p.dy, 0.5, ORANYE]);
+      break;
+    }
+    case 'tidur': {
+      p.mata.jenis = 'kedip'; p.telL = p.telR = 1;
+      p.bh = Math.sin(T * 2 * Math.PI / 4) > 0 ? 9 : 8.5;
+      for (let j = 0; j < 3; j++) {
+        const f = (T * 0.35 + j / 3) % 1;
+        p.tambahan.push(['huruf', 'Z', 14 + f * 3, 2 - f * 7, 0.5, ORANYE, Math.min(1, (1 - f) * 2)]);
+      }
+      break;
+    }
+    case 'menari-ceria': {
+      const ketuk = 60 / Math.max(bpm, 110), ph = (T / ketuk) % 1, n = Math.floor(T / ketuk);
+      const tinggi = ph < 0.15 ? 0 : Math.sin(Math.PI * (ph - 0.15) / 0.85) * 2.5;
+      p.dy = -tangga(tinggi); p.kakiIkut = true;
+      if (ph < 0.15) { p.bh = 8; p.bw = 17; }                                // mendarat: gepeng
+      else if (tinggi > 1.6) { p.bh = 9.5; p.bw = 15; }                       // di udara: memanjang
+      p.dx = n % 2 ? 0.5 : -0.5;
+      p.telL = n % 2 ? -2 : 0; p.telR = n % 2 ? 0 : -2;                       // "tangan" ke atas bergantian
+      if (tinggi > 0.5) p.kaki = [0, -0.5, -0.5, 0];
+      p.mata.jenis = 'senang';
+      nada(p, T, 0.6);
+      break;
+    }
+  }
+  if (nama === 'diam' && pk.kursor && performance.now() - pk.kursor.t < 4000) {   // mata mengikuti kursor
+    const r = piksel.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+    const cx = r.left + (pk.ox + 9 * pk.u) / dpr, cy = r.top + (pk.by - 8 * pk.u) / dpr;
+    p.mata.dx = tangga(Math.max(-1, Math.min(1, (pk.kursor.x - cx) / 80)));
+    p.mata.dy = tangga(Math.max(-1, Math.min(1, (pk.kursor.y - cy) / 80)));
+  }
+  if (menyeret) {                                                             // diangkat: kaki berayun
+    const ay = Math.sin(T * 10);
+    p.kaki = [ay > 0 ? 0.5 : 0, ay > 0 ? 0 : 0.5, ay > 0 ? 0.5 : 0, ay > 0 ? 0 : 0.5];
+    p.mata.jenis = 'senang'; p.telL = p.telR = -1;
+  }
+  if (t < 0.12) p.bh -= 0.5;                                                  // "pop" kecil saat berganti keadaan
+  return p;
+}
+
+function nada(p, T, laju) {                                                    // not musik melayang
+  for (let j = 0; j < 2; j++) {
+    const f = T * laju + j / 2, ph = f % 1, kiri = Math.floor(f) % 2 === j % 2;
+    p.tambahan.push(['huruf', '♪', kiri ? -2 + ph : 17.5 - ph, 4 - ph * 7, 0.5, ORANYE, Math.min(1, (1 - ph) * 2)]);
+  }
+}
+
+function gambarPiksel() {
+  const c = pctx, u = pk.u;
+  c.clearRect(0, 0, piksel.width, piksel.height);
+  if (!klipSekarang) return;
+  const kini = performance.now(), t = (kini - pk.mulai) / 1000, T = kini / 1000;
+  const p = pose(klipSekarang, t, T);
+  const kotak = (x, y, w, h, warna, alfa = 1) => {
+    const x0 = Math.round(pk.ox + x * u), y0 = Math.round(pk.by - 12 * u + y * u);
+    c.globalAlpha = alfa; c.fillStyle = warna;
+    c.fillRect(x0, y0, Math.round(pk.ox + (x + w) * u) - x0, Math.round(pk.by - 12 * u + (y + h) * u) - y0);
+    c.globalAlpha = 1;
+  };
+  const huruf = (ch, x, y, s, warna, alfa) => HURUF[ch].forEach((baris, j) =>
+    [...baris].forEach((b, i) => { if (b === '1') kotak(x + i * s, y + j * s, s, s, warna, alfa); }));
+
+  // badan: bagian bawah tetap di baris 9 (kecuali melompat), tinggi & lebar bisa gepeng/memanjang
+  const bx = 9 - p.bw / 2 + p.dx, bt = 9 - p.bh + p.dy, sy = p.bh / 9, sx = p.bw / 16;
+  // kaki
+  const kakiX = [-8, -6, 5, 7], ks = p.kakiSkala || 1;
+  kakiX.forEach((k, i) => kotak(9 + (k + 0.5) * ks - 0.5 + (p.kakiIkut ? p.dx : 0), 10 + p.kaki[i] + (p.kakiIkut ? p.dy : 0), 1, 2, ORANYE));
+  // badan (sisi belakang sedikit lebih gelap saat berputar)
+  kotak(bx, bt, p.bw, p.bh, p.belakang ? '#C2654A' : ORANYE);
+  // telinga ("tangan")
+  const ty = bt + 3 * sy;
+  if (!p.tanpaTelinga) kotak(bx - 1, ty + p.telL, 1, 2, ORANYE);
+  if (p.tanpaTelinga) {}
+  else if (p.lambai < 0) kotak(bx + p.bw, ty + p.telR, 1, 2, ORANYE);
+  else if (p.lambai === 0) { kotak(bx + p.bw, ty, 1, 2, ORANYE); kotak(bx + p.bw + 1, ty - 2, 1, 2, ORANYE); kotak(bx + p.bw + 2, ty - 4, 1, 2, ORANYE); }
+  else { kotak(bx + p.bw, ty - 4, 1, 6, ORANYE); }
+  // mata
+  if (!p.belakang && p.bw >= 6) [4, 11].forEach((kol, i) => {
+    const m = Object.assign({}, p.mata, i === 1 && p.mataKanan ? p.mataKanan : {});
+    const x = bx + kol * sx + m.dx, y = bt + 3 * sy + m.dy;
+    if (m.jenis === 'kedip') kotak(x, y + 1, 1, 0.5, GELAP);
+    else if (m.jenis === 'kaget') kotak(x - 0.25, y - 0.5, 1.5, 2.5, GELAP);
+    else if (m.jenis === 'senang') { kotak(x - 0.5, y + 1, 0.5, 0.5, GELAP); kotak(x, y + 0.5, 1, 0.5, GELAP); kotak(x + 1, y + 1, 0.5, 0.5, GELAP); }
+    else kotak(x, y + (2 - m.h) / 2, 1, m.h, GELAP);
+  });
+  // tambahan: titik berpikir, papan ketik, tanda tanya, not musik
+  for (const [jenis, ...a] of p.tambahan) {
+    if (jenis === 'kotak') kotak(...a);
+    else if (jenis === 'huruf') huruf(...a);
+    else if (jenis === 'papan') {
+      kotak(-0.5, 9.5, 19, 1.5, '#3D3D3A');
+      for (let i = 0; i < 8; i++) kotak(0.75 + i * 2.25, 9.75, 1.5, 0.5, i === a[0] ? TERANG : '#87867F');
+    }
+  }
+}
+
+function mulaiAvatar(a) {
+  AVATAR = a === 'claude' ? 'claude' : 'arci';
+  if (AVATAR === 'claude') {
+    document.body.classList.add('claude');
+    ukurPiksel(); addEventListener('resize', ukurPiksel);
+    putarPiksel('diam');
+  } else putar('diam');
+  requestAnimationFrame(detak);
+  setTimeout(() => { sekali = 'melambai'; sapa(); }, 1500);   // menyapa saat baru dibuka
+}
+arc.setelanAvatar().then(mulaiAvatar, () => mulaiAvatar('arci'));
+</script>
+</body>
+</html>

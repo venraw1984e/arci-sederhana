@@ -1,0 +1,26 @@
+ARCI VERSI SEDERHANA - karakter animasi di desktop
+==================================================
+
+Versi ini HANYA menampilkan karakter animasi di desktop:
+  - Avatar Arci (penyihir) atau Claude (karakter piksel), pilih lewat klik kanan
+  - Menyapa, menari ikut musik, dan ikut bergerak saat Claude Code bekerja
+Tanpa otak AI: tidak ada "Tanya Arci", Python, Ollama, maupun Gemini.
+
+MAC
+  1. Klik kanan PASANG_MAC.command -> Open -> Open
+  2. Ikuti pertanyaannya (jawab y / n)
+
+WINDOWS 10/11
+  1. Ekstrak zip dulu (klik kanan -> Extract All...)
+  2. Klik dua kali PASANG_WINDOWS.bat
+     (bila muncul "Windows protected your PC": More info -> Run anyway)
+
+Node.js dan Electron DIPASANG OTOMATIS (perlu internet saat memasang, +-150 MB).
+
+SPESIFIKASI MINIMAL
+  Mac     : macOS 13.5 Ventura+, RAM 4 GB, disk kosong 500 MB
+  Windows : Windows 10 64-bit versi 22H2 / Windows 11, RAM 4 GB, disk 500 MB
+  Grafis  : mendukung WebGL (praktis semua komputer sejak +-2012)
+
+Paket ini tidak berisi data pribadi apa pun, jadi aman dibagikan.
+Panduan: PANDUAN_PEMASANGAN.pdf

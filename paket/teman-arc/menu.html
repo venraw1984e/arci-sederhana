@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'">
+<title>Menu Penyihir</title>
+<style>
+  html, body { margin: 0; background: transparent; overflow: hidden; user-select: none;
+    font-family: "SF Mono", ui-monospace, Menlo, Monaco, monospace; color: #e0e0e0; }
+  .kartu { margin: 8px; padding: 10px 8px; border-radius: 16px;
+    background: rgba(25, 29, 39, .95); border: 1px solid rgba(224, 224, 224, .35);
+    box-shadow: 0 4px 18px rgba(0, 0, 0, .35); }
+  .kepala { font-size: 12px; letter-spacing: .08em; color: #9aa0ab; padding: 2px 10px 8px; }
+  .butir { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 10px;
+    font-size: 12px; cursor: pointer; }
+  .butir:hover { background: rgba(224, 224, 224, .14); color: #ffffff; }
+    .garis { height: 1px; margin: 6px 10px; background: linear-gradient(90deg, transparent, rgba(224,224,224,.3), transparent); }
+  .label { font-size: 11px; color: #9aa0ab; padding: 4px 10px 2px; letter-spacing: .04em; }
+  .pil { display: flex; gap: 6px; padding: 4px 10px 6px; }
+  .pil button { flex: 1; font: inherit; font-size: 12px; color: #e0e0e0; cursor: pointer;
+    background: rgba(255,255,255,.04); border: 1px solid rgba(224,224,224,.3); border-radius: 9px; padding: 5px 0; }
+  .pil button:hover { border-color: rgba(224,224,224,.7); }
+  .pil button.pilih { background: rgba(224,224,224,.2); border-color: rgba(224,224,224,.85); color: #ffffff; }
+  .saklar { margin-left: auto; width: 30px; height: 17px; border-radius: 9px; position: relative;
+    background: rgba(255,255,255,.12); border: 1px solid rgba(224,224,224,.35); transition: .2s; }
+  .saklar::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px;
+    border-radius: 50%; background: #9aa0ab; transition: .2s; }
+  .saklar.on { background: rgba(224,224,224,.3); }
+  .saklar.on::after { left: 15px; background: #ffffff; }
+  .keluar { color: #e7a48f; }
+</style>
+</head>
+<body>
+<div class="kartu" id="kartu">
+  <div class="kepala">ARCI</div>
+  <div class="butir" data-id="tanya" id="mTanya">Tanya Arci…</div>
+  <div class="garis" id="gTanya"></div>
+  <div class="butir" data-id="melambai">Sapa</div>
+  <div class="butir" data-id="menari-pelan">Menari pelan</div>
+  <div class="butir" data-id="menari-ceria">Menari ceria</div>
+  <div class="butir" data-id="berpikir">Berpikir</div>
+  <div class="butir" data-id="mengangguk">Mengangguk</div>
+  <div class="butir" data-id="berputar" id="mBerputar" style="display:none">Berputar</div>
+  <div class="butir" data-id="berjalan" id="mBerjalan" style="display:none">Berjalan</div>
+  <div class="garis"></div>
+  <div class="label">AVATAR</div>
+  <div class="pil" id="avatar">
+    <button data-a="arci">Arci</button><button data-a="claude">Claude</button>
+  </div>
+  <div class="label">UKURAN</div>
+  <div class="pil" id="ukuran">
+    <button data-u="Kecil">Kecil</button><button data-u="Sedang">Sedang</button><button data-u="Besar">Besar</button>
+  </div>
+  <div class="butir" id="musik">Menari ikut musik<span class="saklar" id="saklar"></span></div>
+  <div class="butir" id="menyala">Buka saat Mac menyala<span class="saklar" id="saklar2"></span></div>
+  <div class="garis"></div>
+  <div class="butir" data-id="sembunyi">Sembunyikan</div>
+  <div class="butir keluar" data-id="keluar">Keluar</div>
+</div>
+<script>
+let musik = true;
+arc.statusMenu().then(s => {
+  musik = s.musik;
+  document.getElementById('saklar').classList.toggle('on', musik);
+  document.querySelectorAll('#ukuran button').forEach(b => b.classList.toggle('pilih', b.dataset.u === s.ukuran));
+  document.querySelectorAll('#avatar button').forEach(b => b.classList.toggle('pilih', b.dataset.a === (s.avatar || 'arci')));
+  if (!s.otak) ['mTanya', 'gTanya'].forEach(id => document.getElementById(id).style.display = 'none');
+  if (s.avatar === 'claude') ['mBerputar', 'mBerjalan'].forEach(id => document.getElementById(id).style.display = '');   // hanya avatar piksel
+  arc.tinggiMenu(document.getElementById('kartu').getBoundingClientRect().height + 16);
+});
+document.querySelectorAll('.butir[data-id]').forEach(el => el.onclick = () => arc.pilih(el.dataset.id));
+document.querySelectorAll('#ukuran button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#ukuran button').forEach(x => x.classList.toggle('pilih', x === b));
+  arc.pilih('ukuran', b.dataset.u);
+});
+document.querySelectorAll('#avatar button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#avatar button').forEach(x => x.classList.toggle('pilih', x === b));
+  arc.pilih('avatar', b.dataset.a);
+});
+document.getElementById('musik').onclick = () => {
+  musik = !musik; document.getElementById('saklar').classList.toggle('on', musik); arc.pilih('musik', musik);
+};
+let menyala = false;
+if (/Win/.test(navigator.platform)) document.getElementById('menyala').firstChild.textContent = 'Buka saat Windows menyala';
+arc.statusMenuLain().then(s => { menyala = s.menyala; document.getElementById('saklar2').classList.toggle('on', menyala); });
+document.getElementById('menyala').onclick = () => {
+  menyala = !menyala; document.getElementById('saklar2').classList.toggle('on', menyala); arc.pilih('menyala', menyala);
+};
+addEventListener('keydown', e => { if (e.key === 'Escape') window.close(); });
+</script>
+</body>
+</html>
