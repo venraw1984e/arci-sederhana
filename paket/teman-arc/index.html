@@ -50,7 +50,7 @@
 // Latar hijau dibuang langsung di kartu grafis (WebGL) setiap bingkai.
 const FOLDER = 'arc-berdiri/';
 const KEMBALI = 0.4;     // detik sebelum klip habis untuk menyambung ke klip berikutnya
-const SILANG = 380;      // lama peralihan silang antar-klip (ms)
+const SILANG = 450;      // lama peralihan silang antar-klip (ms); klip 48 fps sudah dirapikan (awal/akhir = pose netral)
 // bagian klip yang diulang selama keadaan itu berlangsung (detik a..b); b = null berarti seluruh klip.
 // Setiap klip mulai dan berakhir pada pose berdiri netral, jadi bagian di luar a..b adalah gerak masuk/keluar.
 const ULANG = {
@@ -58,14 +58,19 @@ const ULANG = {
   'berpikir':     { a: 2.0, b: 5.0 },
   'mengetik':     { a: 2.0, b: 5.5 },
   'melambai':     { a: 0,   b: null },
-  'menari-pelan': { a: 1.0, b: 11.08 },   // dua tarian pelan disambung (klip 12,5 dtk); kedua ujung pose diam
-  'menari-ceria': { a: 1.5, b: 5.5 },
+  'menari-pelan': { a: 0.0, b: 6.08 },    // klip baru 8 dtk, latar hijau; titik ulang dipilih agar pose sama (selisih terkecil)
+  'menari-ceria': { a: 0.32, b: 14.4 },   // klip baru 15 dtk, latar hijau; titik ulang terdekat (selisih 3,8)
 };
 // titik di tengah klip tempat Arci sudah kembali ke pose diam: boleh berpindah keadaan di sini
 // tanpa menunggu klip habis. Rentang [mulai, akhir]: selama peralihan silang (SILANG) klip lama masih
 // berputar, jadi setelah 'mulai' harus ada ±0,4 dtk pose diam (klip menari-pelan gabungan punya dua titik diam)
-const KELUAR = { 'menari-pelan': [[4.3, 4.38], [11.25, 11.5]] };
-function diTitikKeluar(k, t) { return (KELUAR[k] || []).some(([a, b]) => t >= a && t < b); }
+// titik pose diam (dekat pose diam pada diam.mp4), diukur dari bingkai klip. Hanya di sini tarian boleh
+// berganti ke klip lain; di luar titik ini tangan masih terangkat dan peralihan silang akan tampak ganda.
+const DIAM_DI = {
+  'menari-pelan': [[0, 0.52], [5.92, 7.96]],
+  'menari-ceria': [[0, 0.52]],
+};
+function diTitikKeluar(k, t) { return (DIAM_DI[k] || []).some(([a, b]) => t >= a && t < b); }
 const KERJA = new Set(['berpikir', 'mengetik']);
 const TARI = { 'menari-pelan': ULANG['menari-pelan'], 'menari-ceria': ULANG['menari-ceria'] };
 
@@ -76,11 +81,10 @@ let sedangSekali = false;      // klip sekarang klip sekali-putar (mengangguk, b
 let sekali = null;             // klip sekali-putar yang menunggu giliran
 let mulaiKlip = 0;             // waktu klip sekarang mulai (untuk jeda minimum antar-keadaan kerja)
 let keadaanAgen = 'diam';      // dari Claude Code (lewat hook)
-let keadaanTanya = null;       // dari jendela "Tanya penyihir"
 const peralihan = { baru: null, mulai: 0 };
 
 function sasaran() {
-  const k = keadaanTanya || keadaanAgen;
+  const k = keadaanAgen;
   if (k === 'diam' && dengar.musik) return pilihTari();     // tak ada tugas + ada lagu: menari
   return k;
 }
@@ -94,8 +98,11 @@ function putar(nama, mulai = 0, sekaliPutar = false) {
   const src = FOLDER + nama + '.mp4';
   if (!baru.src.endsWith(src)) baru.src = src;
   baru.currentTime = mulai;
+  // ulang klip yang sama (mis. menari-pelan 11,08 dtk -> 1,0 dtk): jangan disilangkan, karena dua salinan
+  // Arci dengan posisi sedikit berbeda akan tampak ganda (tangan dobel). Pindah langsung saja.
+  const potong = nama === klipSekarang && !sekaliPutar;
   baru.play().then(() => {
-    peralihan.baru = baru; peralihan.mulai = 0;              // mulai dihitung saat bingkai pertama siap
+    peralihan.baru = baru; peralihan.mulai = potong ? performance.now() - SILANG : 0;   // potong: f langsung 1
     peralihan.selesai = () => {
       lama.pause();
       aktif = baru; cadangan = lama; klipSekarang = nama;
@@ -111,10 +118,13 @@ function atur() {
   if (!d || beralih) return;
   const s = sasaran();
   const akhir = t > d - KEMBALI;
-  if (sekali) { const n = sekali; sekali = null; return putar(n, 0, true); }
-  if (sedangSekali) { if (akhir || s === 'melambai') putar(s); return; }   // butuh persetujuan: langsung melambai
+  // tarian hanya boleh berpindah ke klip lain di pose diam (lihat DIAM_DI); di luar itu tunggu
+  const boleh = !TARI[klipSekarang] || akhir || diTitikKeluar(klipSekarang, t);
+  if (sekali) { if (!boleh) return; const n = sekali; sekali = null; return putar(n, 0, true); }
+  if (sedangSekali) { if (akhir || (s === 'melambai' && boleh)) putar(s); return; }   // butuh persetujuan: langsung melambai
   if (klipSekarang !== s) {
-    if (s === 'diam' || TARI[s]) {                       // peralihan tenang: biarkan gerak keluar selesai
+    if (!boleh) return;
+    if (s === 'diam' || TARI[s]) {                       // peralihan tenang
       if (klipSekarang === 'diam' || akhir || diTitikKeluar(klipSekarang, t)) putar(s);
     } else if (KERJA.has(s) && KERJA.has(klipSekarang)) { // berpikir <-> mengetik: silang langsung ke bagian ulang
       if (performance.now() - mulaiKlip > 2000 || akhir) putar(s, ULANG[s].a);
@@ -181,6 +191,7 @@ function gambar() {
     if (!p.mulai) p.mulai = performance.now();
     f = Math.min(1, (performance.now() - p.mulai) / SILANG);
     if (f >= 1) { p.selesai(); f = 0; unggah(0, aktif); }
+    else f = f * f * (3 - 2 * f);   // kurva halus: mulai & berakhir pelan
   }
   gl.uniform1f(lokF, f);
   gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
@@ -221,7 +232,7 @@ addEventListener('mouseup', e => {
   if (e.button !== 0) return;
   if (menyeret) { arc.seretSelesai(); menyeret = false; }
   else if (tekan) {
-    if (e.detail >= 2) { clearTimeout(tundaKlik); arc.bukaTanya(); }        // klik dua kali: tanya
+    if (e.detail >= 2) { clearTimeout(tundaKlik); }        // klik dua kali: tidak melakukan apa-apa
     else tundaKlik = setTimeout(() => {
       if ((klipSekarang === 'diam' || klipSekarang === 'tidur' || klipSekarang === 'berjalan') && (!sedangSekali || klipSekarang === 'berjalan')) {
         const r = Math.random();
@@ -238,10 +249,6 @@ addEventListener('mouseleave', () => { if (!menyeret) setKena(false); });
 addEventListener('contextmenu', e => { e.preventDefault(); arc.menu(); });
 
 arc.onAksi(nama => { sekali = nama; if (nama === 'melambai') sapa(); });                       // dari menu: diputar sekali
-arc.onTanya(tahap => {
-  if (tahap === 'mulai') keadaanTanya = 'berpikir';
-  else { keadaanTanya = null; sekali = tahap === 'selesai' ? 'mengangguk' : 'bingung'; }
-});
 // keadaan agen Claude Code (dikirim main.js dari hook)
 arc.onAgen(({ keadaan, sekali: s }) => {
   if (keadaan) keadaanAgen = keadaan;
@@ -297,15 +304,20 @@ async function mulaiDengar() {
         if (r > terbaik) { terbaik = r; lagTerbaik = lag; }
       }
       // hindari salah hitung dua kali lipat: kalau ketukan setengah lebih lambat hampir sama kuat, pakai yang lambat
-      const lag2 = lagTerbaik * 2;
+      const lag2 = lagTerbaik * 2; let rasio = 0;
       if (lag2 <= Math.round(1.0 / DT)) {
         let r2 = 0; for (let k = lag2; k < N; k++) r2 += x[k] * x[k - lag2];
-        if (r2 > 0.7 * terbaik) lagTerbaik = lag2;
+        rasio = terbaik > 0 ? r2 / terbaik : 0;
+        // diukur 2026-12-14: lagu dansa 126 bpm (Avicii Levels) rasio 0,80-0,92 -> ambang 0,7 salah membaca 63
+        if (r2 > 0.95 * terbaik) lagTerbaik = lag2;
       }
+      if (hitung % 200 === 0) console.log(`[tempo] cepat=${Math.round(60 / ((lag2 / 2) * DT))} rasio-lambat/cepat=${rasio.toFixed(2)}`);
       const kekuatan = r0 > 0 ? terbaik / r0 : 0;
       const berirama = kekuatan > 0.15;
       // suara yang terus terdengar 4 detik = musik; lagu lembut tanpa ketukan jelas -> tari pelan
-      dengar.musik = keras.length === 4 && keras.every(Boolean);
+      // tahan: satu detik sunyi tidak boleh menghentikan tarian (sebelumnya langsung diam lalu berhenti)
+      if (keras[keras.length - 1]) dengar.terakhirKeras = Date.now();
+      dengar.musik = keras.length === 4 && (keras.every(Boolean) || Date.now() - (dengar.terakhirKeras || 0) < 6000);
       dengar.bpm = berirama ? Math.round(60 / (lagTerbaik * DT)) : 80;
       // RATA: tempo satu detik sering melompat (mis. 65 <-> 133 pada lagu yang sama).
       // Setiap detik yang berirama memberi "suara" ceria/pelan seberat kekuatan iramanya;

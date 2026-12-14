@@ -17,12 +17,8 @@ const { spawn } = require('child_process');
 const http = require('http');
 
 let jendelaMenu = null;
-let win, tray, dragTimer = null, dragOffset = null, jendelaTanya = null, detakTimer = null;
-const ALAMAT = 'http://127.0.0.1:8765';
+let win, tray, dragTimer = null, dragOffset = null;
 const FOLDER_ASISTEN = path.join(os.homedir(), 'asisten-ai');
-// versi sederhana (tanpa folder asisten-ai): fitur "Tanya Arci" disembunyikan
-const adaOtak = () => fs.existsSync(path.join(FOLDER_ASISTEN,
-  process.platform === 'win32' ? 'siapkan_windows.bat' : 'latar_mulai.sh'));
 let setelan = { ukuran: 'Sedang', x: null, y: null, musik: true, avatar: 'arci' };
 const AVATAR = { arci: 'Arci (penyihir)', claude: 'Claude (piksel)' };
 function gantiAvatar(a) {
@@ -73,14 +69,6 @@ function buatJendela() {
 
 function menu() {
   return Menu.buildFromTemplate([
-    ...(adaOtak() ? [{ label: 'Tanya Arci…', click: () => bukaTanya() }, { type: 'separator' }] : []),
-    { label: 'Sapa', click: () => win.webContents.send('aksi', 'melambai') },
-    { label: 'Menari pelan', click: () => win.webContents.send('aksi', 'menari-pelan') },
-    { label: 'Menari ceria', click: () => win.webContents.send('aksi', 'menari-ceria') },
-    { label: 'Berpikir', click: () => win.webContents.send('aksi', 'berpikir') },
-    { label: 'Mengangguk', click: () => win.webContents.send('aksi', 'mengangguk') },
-    ...(setelan.avatar === 'claude' ? [{ label: 'Berputar', click: () => win.webContents.send('aksi', 'berputar') },
-                                       { label: 'Berjalan', click: () => win.webContents.send('aksi', 'berjalan') }] : []),
     { type: 'separator' },
     { label: 'Avatar', submenu: Object.keys(AVATAR).map(a => ({
         label: AVATAR[a], type: 'radio', checked: setelan.avatar === a, click: () => gantiAvatar(a) })) },
@@ -89,9 +77,6 @@ function menu() {
         click: () => { setelan.ukuran = n; simpanSetelan(); ubahUkuran(); } })) },
     { label: 'Menari ikut musik', type: 'checkbox', checked: setelan.musik,
       click: (m) => { setelan.musik = m.checked; simpanSetelan(); win.webContents.send('musik', setelan.musik); } },
-    { label: process.platform === 'win32' ? 'Buka saat Windows menyala' : 'Buka saat Mac menyala', type: 'checkbox', checked: bukaSaatMenyala(),
-      click: (m) => aturBukaSaatMenyala(m.checked) },
-    { label: 'Tampilkan / sembunyikan', click: () => win.isVisible() ? win.hide() : win.show() },
     { type: 'separator' },
     { label: 'Keluar', click: () => app.quit() }
   ]);
@@ -123,12 +108,12 @@ function bukaMenu() {
   });
   jendelaMenu.setAlwaysOnTop(true, 'pop-up-menu');
   jendelaMenu.loadFile('menu.html');
-  jendelaMenu.once('ready-to-show', () => { jendelaMenu.show(); jendelaMenu.focus(); });
+  jendelaMenu.once('ready-to-show', () => { if (jendelaMenu) { jendelaMenu.show(); jendelaMenu.focus(); } });
   jendelaMenu.on('blur', () => jendelaMenu && jendelaMenu.close());
   jendelaMenu.on('closed', () => { jendelaMenu = null; });
 }
 ipcMain.on('menu', bukaMenu);
-ipcMain.handle('status-menu', () => ({ ukuran: setelan.ukuran, musik: setelan.musik, avatar: setelan.avatar, otak: adaOtak() }));
+ipcMain.handle('status-menu', () => ({ ukuran: setelan.ukuran, musik: setelan.musik, avatar: setelan.avatar }));
 ipcMain.on('tinggi-menu', (_e, t) => {
   if (!jendelaMenu) return;
   const b = jendelaMenu.getBounds();
@@ -137,13 +122,10 @@ ipcMain.on('tinggi-menu', (_e, t) => {
   jendelaMenu.setBounds({ x: b.x, y, width: b.width, height: Math.ceil(t) });
 });
 ipcMain.on('pilih-menu', (_e, id, nilai) => {
-  if (!['ukuran', 'musik', 'menyala', 'avatar'].includes(id) && jendelaMenu) jendelaMenu.close();
+  if (!['ukuran', 'musik', 'avatar'].includes(id) && jendelaMenu) jendelaMenu.close();
   if (id === 'avatar') return gantiAvatar(nilai);
-  if (id === 'tanya') return bukaTanya();
-  if (id === 'sembunyi') return win.hide();
   if (id === 'keluar') return app.quit();
   if (id === 'ukuran') { setelan.ukuran = nilai; simpanSetelan(); return ubahUkuran(); }
-  if (id === 'menyala') return aturBukaSaatMenyala(!!nilai);
   if (id === 'musik') { setelan.musik = !!nilai; simpanSetelan(); tray.setContextMenu(menu()); return win.webContents.send('musik', setelan.musik); }
   win.webContents.send('aksi', id);
 });
@@ -189,127 +171,6 @@ ipcMain.on('seret-mulai', () => {
 });
 ipcMain.on('seret-selesai', () => { clearInterval(dragTimer); dragTimer = null; });
 
-
-// ---------------------------------------------------------------- otak: asisten-ai
-function minta(metode, jalur, data, token, batasMs = 210000) {
-  return new Promise((ok, gagal) => {
-    const isi = data ? Buffer.from(JSON.stringify(data)) : null;
-    const req = http.request(ALAMAT + jalur, {
-      method: metode,
-      headers: Object.assign({ Host: '127.0.0.1:8765' },
-        isi ? { 'Content-Type': 'application/json', 'Content-Length': isi.length } : {},
-        token ? { 'X-Token': token } : {}),
-      timeout: batasMs
-    }, res => {
-      let buf = ''; res.setEncoding('utf8');
-      res.on('data', c => buf += c);
-      res.on('end', () => ok({ kode: res.statusCode, teks: buf }));
-    });
-    req.on('timeout', () => req.destroy(new Error('waktu habis')));
-    req.on('error', gagal);
-    if (isi) req.write(isi);
-    req.end();
-  });
-}
-
-async function ambilToken() {
-  try {
-    const r = await minta('GET', '/', null, null, 2000);
-    const m = r.teks.match(/const TOKEN = "([^"]+)"/);
-    return m && r.teks.includes('Asisten AI Lokal') ? m[1] : null;
-  } catch (e) { return null; }
-}
-
-function nyalakanServer() {
-  return new Promise(ok => {
-    if (process.platform === 'win32') {
-      // Windows: siapkan Ollama (siapkan_windows.bat) lalu nyalakan server tanpa jendela hitam
-      const py = path.join(FOLDER_ASISTEN, '.venv-win', 'Scripts', 'pythonw.exe');
-      const bat = path.join(FOLDER_ASISTEN, 'siapkan_windows.bat');
-      if (!fs.existsSync(py) || !fs.existsSync(bat)) return ok(false);
-      const s = spawn('cmd.exe', ['/c', bat], { cwd: FOLDER_ASISTEN, stdio: 'ignore', windowsHide: true });
-      const jalankan = () => {
-        try {
-          spawn(py, ['web_ui.py', '--latar'], { cwd: FOLDER_ASISTEN, stdio: 'ignore', detached: true, windowsHide: true }).unref();
-          ok(true);
-        } catch (e) { ok(false); }
-      };
-      s.on('exit', jalankan); s.on('error', jalankan);
-      return;
-    }
-    const skrip = path.join(FOLDER_ASISTEN, 'latar_mulai.sh');
-    if (!fs.existsSync(skrip)) return ok(false);
-    const p = spawn('/bin/bash', [skrip], { cwd: FOLDER_ASISTEN, stdio: 'ignore' });
-    p.on('exit', kode => ok(kode === 0));
-    p.on('error', () => ok(false));
-  });
-}
-
-async function siapkanOtak(kabar) {
-  let token = await ambilToken();
-  if (token) return token;
-  kabar('Membangunkan otak Arci… (bisa sampai satu menit)');
-  await nyalakanServer();
-  for (let i = 0; i < 90 && !token; i++) {          // tunggu server siap (maks. ±90 detik)
-    token = await ambilToken();
-    if (!token) await new Promise(r => setTimeout(r, 1000));
-  }
-  return token;
-}
-
-function mulaiDetak(token) {
-  clearInterval(detakTimer);
-  const kirim = () => minta('POST', '/api/detak', {}, token, 5000).catch(() => {});
-  kirim();
-  detakTimer = setInterval(kirim, 60000);
-}
-function hentikanDetak() { clearInterval(detakTimer); detakTimer = null; }
-
-ipcMain.handle('tanya', async (_e, teks) => {
-  const kabar = t => jendelaTanya && jendelaTanya.webContents.send('kabar', t);
-  win.webContents.send('aksi-tanya', 'mulai');           // Arci mulai berpikir
-  try {
-    const token = await siapkanOtak(kabar);
-    if (!token) throw new Error('Asisten AI tidak bisa dinyalakan. Coba buka aplikasi Asisten AI sekali.');
-    mulaiDetak(token);
-    kabar('Arci sedang memikirkan jawabannya…');
-    let r = await minta('POST', '/api/tanya', { teks, mode: 'otomatis' }, token);
-    if (r.kode === 403) {                                // server dinyalakan ulang: token baru
-      const t2 = await ambilToken(); mulaiDetak(t2);
-      r = await minta('POST', '/api/tanya', { teks, mode: 'otomatis' }, t2);
-    }
-    const d = JSON.parse(r.teks);
-    if (d.galat) throw new Error(d.galat);
-    win.webContents.send('aksi-tanya', 'selesai');
-    return { ok: true, jawaban: d.jawaban || '(tidak ada jawaban)', ruang: d.status && d.status.ruang };
-  } catch (e) {
-    win.webContents.send('aksi-tanya', 'gagal');
-    return { ok: false, jawaban: 'Maaf, ' + e.message };
-  }
-});
-
-function bukaTanya() {
-  if (!adaOtak()) return;                                    // versi sederhana: tidak ada otak
-  if (jendelaTanya) { jendelaTanya.show(); jendelaTanya.focus(); return; }
-  const [x, y] = win.getPosition(); const [w, h] = win.getSize();
-  const lebar = 360, tinggi = 330;
-  const area = screen.getDisplayMatching(win.getBounds()).workArea;
-  let jx = x - lebar + Math.round(w * 0.12);
-  if (jx < area.x) jx = x + w - Math.round(w * 0.12);      // tidak muat di kiri -> taruh di kanan
-  const jy = Math.max(area.y, y + Math.round(h * 0.12));
-  jendelaTanya = new BrowserWindow({
-    width: lebar, height: tinggi, x: jx, y: jy,
-    transparent: true, frame: false, resizable: false, hasShadow: false,
-    skipTaskbar: true, alwaysOnTop: true, fullscreenable: false, backgroundColor: '#00000000',
-    webPreferences: { preload: path.join(__dirname, 'preload.js') }
-  });
-  jendelaTanya.setAlwaysOnTop(true, 'floating');
-  jendelaTanya.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  jendelaTanya.loadFile('tanya.html');
-  jendelaTanya.on('closed', () => { jendelaTanya = null; hentikanDetak(); });
-}
-ipcMain.on('buka-tanya', bukaTanya);
-ipcMain.on('tutup-tanya', () => jendelaTanya && jendelaTanya.close());
 
 // ---------------------------------------------------------------- jembatan Claude Code (hook)
 // Hook di ~/.claude/settings.json mengirim JSON setiap event ke http://127.0.0.1:8766/claude.
@@ -399,39 +260,6 @@ function nyalakanJembatan() {
   setInterval(() => kirimKeAvatar(null), 30000);   // periksa sesi yang basi
 }
 
-// ---------------------------------------------------------------- buka saat Mac menyala
-const AGEN = path.join(os.homedir(), 'Library', 'LaunchAgents', 'com.putra.teman-arc.plist');
-const PEMBUKA = path.join(__dirname, 'Teman ARC.app');
-const DI_WINDOWS = process.platform === 'win32';
-// Windows memakai daftar "Startup apps" bawaan; Mac memakai LaunchAgent di bawah
-const MASUK_WIN = { path: process.execPath, args: [app.getAppPath()] };
-function bukaSaatMenyala() {
-  if (DI_WINDOWS) return app.getLoginItemSettings(MASUK_WIN).openAtLogin;
-  return fs.existsSync(AGEN);
-}
-function aturBukaSaatMenyala(nyala) {
-  if (DI_WINDOWS) {
-    try { app.setLoginItemSettings(Object.assign({ openAtLogin: !!nyala }, MASUK_WIN)); }
-    catch (e) { console.log('gagal mengatur buka saat menyala:', e.message); }
-    if (tray) tray.setContextMenu(menu());
-    return;
-  }
-  try {
-    if (nyala) {
-      fs.mkdirSync(path.dirname(AGEN), { recursive: true });
-      fs.writeFileSync(AGEN, `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>com.putra.teman-arc</string>
-  <key>ProgramArguments</key><array><string>/usr/bin/open</string><string>${PEMBUKA}</string></array>
-  <key>RunAtLoad</key><true/>
-</dict></plist>
-`);
-    } else if (fs.existsSync(AGEN)) fs.unlinkSync(AGEN);
-  } catch (e) { console.log('gagal mengatur buka saat menyala:', e.message); }
-  if (tray) tray.setContextMenu(menu());
-}
-ipcMain.handle('status-menu-lain', () => ({ menyala: bukaSaatMenyala() }));
 
 // hanya satu penyihir: membuka lagi saat sudah berjalan = munculkan penyihirnya
 const kunciTunggal = app.requestSingleInstanceLock();

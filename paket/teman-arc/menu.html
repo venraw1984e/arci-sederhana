@@ -10,7 +10,9 @@
   .kartu { margin: 8px; padding: 10px 8px; border-radius: 16px;
     background: rgba(25, 29, 39, .95); border: 1px solid rgba(224, 224, 224, .35);
     box-shadow: 0 4px 18px rgba(0, 0, 0, .35); }
-  .kepala { font-size: 12px; letter-spacing: .08em; color: #9aa0ab; padding: 2px 10px 8px; }
+  .kepala { font-size: 12px; letter-spacing: .08em; color: #9aa0ab; padding: 2px 10px 8px; display: flex; justify-content: space-between; align-items: center; }
+  .tutup { all: unset; cursor: pointer; color: #9aa0ab; font-size: 14px; line-height: 1; padding: 2px 6px; border-radius: 6px; }
+  .tutup:hover { color: #fff; background: rgba(255,255,255,.12); }
   .butir { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 10px;
     font-size: 12px; cursor: pointer; }
   .butir:hover { background: rgba(224, 224, 224, .14); color: #ffffff; }
@@ -32,16 +34,7 @@
 </head>
 <body>
 <div class="kartu" id="kartu">
-  <div class="kepala">ARCI</div>
-  <div class="butir" data-id="tanya" id="mTanya">Tanya Arci…</div>
-  <div class="garis" id="gTanya"></div>
-  <div class="butir" data-id="melambai">Sapa</div>
-  <div class="butir" data-id="menari-pelan">Menari pelan</div>
-  <div class="butir" data-id="menari-ceria">Menari ceria</div>
-  <div class="butir" data-id="berpikir">Berpikir</div>
-  <div class="butir" data-id="mengangguk">Mengangguk</div>
-  <div class="butir" data-id="berputar" id="mBerputar" style="display:none">Berputar</div>
-  <div class="butir" data-id="berjalan" id="mBerjalan" style="display:none">Berjalan</div>
+  <div class="kepala"><span>ARCI</span><button class="tutup" id="tutup" title="Tutup menu (Esc)">✕</button></div>
   <div class="garis"></div>
   <div class="label">AVATAR</div>
   <div class="pil" id="avatar">
@@ -52,9 +45,7 @@
     <button data-u="Kecil">Kecil</button><button data-u="Sedang">Sedang</button><button data-u="Besar">Besar</button>
   </div>
   <div class="butir" id="musik">Menari ikut musik<span class="saklar" id="saklar"></span></div>
-  <div class="butir" id="menyala">Buka saat Mac menyala<span class="saklar" id="saklar2"></span></div>
   <div class="garis"></div>
-  <div class="butir" data-id="sembunyi">Sembunyikan</div>
   <div class="butir keluar" data-id="keluar">Keluar</div>
 </div>
 <script>
@@ -64,8 +55,6 @@ arc.statusMenu().then(s => {
   document.getElementById('saklar').classList.toggle('on', musik);
   document.querySelectorAll('#ukuran button').forEach(b => b.classList.toggle('pilih', b.dataset.u === s.ukuran));
   document.querySelectorAll('#avatar button').forEach(b => b.classList.toggle('pilih', b.dataset.a === (s.avatar || 'arci')));
-  if (!s.otak) ['mTanya', 'gTanya'].forEach(id => document.getElementById(id).style.display = 'none');
-  if (s.avatar === 'claude') ['mBerputar', 'mBerjalan'].forEach(id => document.getElementById(id).style.display = '');   // hanya avatar piksel
   arc.tinggiMenu(document.getElementById('kartu').getBoundingClientRect().height + 16);
 });
 document.querySelectorAll('.butir[data-id]').forEach(el => el.onclick = () => arc.pilih(el.dataset.id));
@@ -80,13 +69,8 @@ document.querySelectorAll('#avatar button').forEach(b => b.onclick = () => {
 document.getElementById('musik').onclick = () => {
   musik = !musik; document.getElementById('saklar').classList.toggle('on', musik); arc.pilih('musik', musik);
 };
-let menyala = false;
-if (/Win/.test(navigator.platform)) document.getElementById('menyala').firstChild.textContent = 'Buka saat Windows menyala';
-arc.statusMenuLain().then(s => { menyala = s.menyala; document.getElementById('saklar2').classList.toggle('on', menyala); });
-document.getElementById('menyala').onclick = () => {
-  menyala = !menyala; document.getElementById('saklar2').classList.toggle('on', menyala); arc.pilih('menyala', menyala);
-};
 addEventListener('keydown', e => { if (e.key === 'Escape') window.close(); });
+document.getElementById('tutup').onclick = () => window.close();
 </script>
 </body>
 </html>
