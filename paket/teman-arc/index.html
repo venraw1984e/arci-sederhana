@@ -59,7 +59,7 @@ const ULANG = {
   'mengetik':     { a: 2.0, b: 5.5 },
   'melambai':     { a: 0,   b: null },
   'menari-pelan': { a: 0.0, b: 6.08 },    // klip baru 8 dtk, latar hijau; titik ulang dipilih agar pose sama (selisih terkecil)
-  'menari-ceria': { a: 0.32, b: 14.4 },   // klip baru 15 dtk, latar hijau; titik ulang terdekat (selisih 3,8)
+  'menari-ceria': { a: 0.32, b: 10.21 },   // klip 10,8 dtk (2026-12-17: 0,71–5,08 dtk dibuang, pose mirip + RIFE 8 bingkai)
 };
 // titik di tengah klip tempat Arci sudah kembali ke pose diam: boleh berpindah keadaan di sini
 // tanpa menunggu klip habis. Rentang [mulai, akhir]: selama peralihan silang (SILANG) klip lama masih
@@ -259,6 +259,7 @@ arc.onAgen(({ keadaan, sekali: s }) => {
 // ---------------------------------------------------------------- menari ikut musik
 // Penyihir "mendengar" suara Mac, mengukur kerasnya dan ketukannya (tempo),
 // lalu memilih tari pelan (< 105 ketukan/menit) atau tari ceria.
+const GANDA_MIN = 0.75;  // 2026-12-17 diukur: Happy 0,59–0,84, lagu pelan 0,05–0,70; ambang 'ketukan ganda' (lihat [tempo] rasio-ganda di teman-arc.log)
 const dengar = { aktif: false, musik: false, bpm: 0, ceria: false, suara: [], ctx: null, stream: null, timer: null };
 
 function pilihTari() {
@@ -293,13 +294,14 @@ async function mulaiDengar() {
       dengar.puncak = Math.max(dengar.puncak || 0, rms);
       if (++hitung % 40) return;                                            // dinilai tiap 1 detik
       keras.push(dengar.puncak > 0.01); dengar.puncak = 0; if (keras.length > 4) keras.shift();
-      // autokorelasi: cari jarak antar-ketukan yang paling berulang (0,4–1,0 detik)
+      // autokorelasi: cari jarak antar-ketukan yang paling berulang (0,3–1,0 detik = 60–200 bpm)
+      // 2026-12-17: batas bawah 0,4 -> 0,3; lagu > 150 bpm (mis. Happy 160) dulu terbaca separuhnya (80) -> tari pelan
       const urut = Array.from({ length: N }, (_, k) => onset[(i + k) % N]);
       const rata = urut.reduce((a, b) => a + b, 0) / N;
       const x = urut.map(v => v - rata);
       let r0 = 0; for (const v of x) r0 += v * v;
       let terbaik = 0, lagTerbaik = 0;
-      for (let lag = Math.round(0.4 / DT); lag <= Math.round(1.0 / DT); lag++) {
+      for (let lag = Math.round(0.3 / DT); lag <= Math.round(1.0 / DT); lag++) {
         let r = 0; for (let k = lag; k < N; k++) r += x[k] * x[k - lag];
         if (r > terbaik) { terbaik = r; lagTerbaik = lag; }
       }
@@ -311,7 +313,16 @@ async function mulaiDengar() {
         // diukur 2026-12-14: lagu dansa 126 bpm (Avicii Levels) rasio 0,80-0,92 -> ambang 0,7 salah membaca 63
         if (r2 > 0.95 * terbaik) lagTerbaik = lag2;
       }
-      if (hitung % 200 === 0) console.log(`[tempo] cepat=${Math.round(60 / ((lag2 / 2) * DT))} rasio-lambat/cepat=${rasio.toFixed(2)}`);
+      // 2026-12-17: lagu cepat yang tepuk/basnya di ketukan 2 & 4 (mis. Happy 160) terbaca separuh (80).
+      // Bila di tengah dua ketukan juga ada denyut cukup kuat, anggap tempo dua kali lipat.
+      let rasioGanda = 0;
+      const lagSetengah = Math.round(lagTerbaik / 2);
+      if (rasio <= 0.95 && lagSetengah >= Math.round(0.3 / DT) && terbaik > 0) {   // jangan membatalkan pilihan "lambat" di atas
+        let rh = 0; for (let k = lagSetengah; k < N; k++) rh += x[k] * x[k - lagSetengah];
+        rasioGanda = rh / terbaik;
+        if (rasioGanda >= GANDA_MIN) lagTerbaik = lagSetengah;
+      }
+      if (hitung % 200 === 0) console.log(`[tempo] cepat=${Math.round(60 / ((lag2 / 2) * DT))} rasio-lambat/cepat=${rasio.toFixed(2)} rasio-ganda=${rasioGanda.toFixed(2)}`);
       const kekuatan = r0 > 0 ? terbaik / r0 : 0;
       const berirama = kekuatan > 0.15;
       // suara yang terus terdengar 4 detik = musik; lagu lembut tanpa ketukan jelas -> tari pelan
@@ -322,16 +333,27 @@ async function mulaiDengar() {
       // RATA: tempo satu detik sering melompat (mis. 65 <-> 133 pada lagu yang sama).
       // Setiap detik yang berirama memberi "suara" ceria/pelan seberat kekuatan iramanya;
       // tarian baru berganti bila 70% suara 15 detik terakhir memilih jenis lain.
-      dengar.suara.push(berirama ? { ceria: dengar.bpm >= 105, w: kekuatan } : null);
+      // 2026-12-17: tempo saja salah untuk lagu pelan berpetikan rapat (Silent Night terbaca 160-185).
+      // Pembeda yang diuji pada 9 lagu (simulasi): LAJU HENTAKAN = puncak perubahan spektrum yang menonjol
+      // (> median + simpangan baku) per detik. Lagu ceria 3,6-5,3; lagu pelan 1,2-2,7.
+      const urutan = urut.slice().sort((p, q) => p - q), median = urutan[N >> 1];
+      let sb = 0; for (const v of urut) sb += (v - rata) * (v - rata); sb = Math.sqrt(sb / N);
+      let puncak = 0;
+      for (let k = 1; k < N - 1; k++) if (urut[k] > urut[k - 1] && urut[k] >= urut[k + 1] && urut[k] > median + sb) puncak++;
+      const laju = puncak / (N * DT);
+      const ceriaDetik = (dengar.bpm >= 105 && laju >= 2.8) || laju >= 3.5;
+      dengar.laju = laju;
+      dengar.suara.push(berirama ? { ceria: ceriaDetik, w: kekuatan } : null);
       if (dengar.suara.length > 15) dengar.suara.shift();
       if (!dengar.musik) dengar.suara.length = 0;                          // lagu berhenti: mulai dari nol
       let wCeria = 0, wTotal = 0;
       for (const v of dengar.suara) if (v) { wTotal += v.w; if (v.ceria) wCeria += v.w; }
       const porsi = wTotal ? wCeria / wTotal : 0;                          // tanpa ketukan jelas -> tari pelan
       if (dengar.suara.filter(Boolean).length < 3) dengar.ceria = porsi >= 0.5;   // awal lagu: ikut mayoritas
-      else if (porsi >= 0.7) dengar.ceria = true;
-      else if (porsi <= 0.3) dengar.ceria = false;
-      if (hitung % 200 === 0) console.log(`[dengar] musik=${dengar.musik} bpm=${dengar.bpm} irama=${kekuatan.toFixed(2)} ceria=${porsi.toFixed(2)}->${dengar.ceria} keras=${keras.join(',')}`);
+      // 2026-12-17: lebih lengket (dulu 0,7/0,3) supaya tidak bolak-balik ceria <-> pelan pada lagu yang sama
+      else if (porsi >= 0.6) dengar.ceria = true;
+      else if (porsi <= 0.2) dengar.ceria = false;
+      if (hitung % 200 === 0) console.log(`[dengar] musik=${dengar.musik} bpm=${dengar.bpm} laju=${(dengar.laju || 0).toFixed(1)} irama=${kekuatan.toFixed(2)} ceria=${porsi.toFixed(2)}->${dengar.ceria} keras=${keras.join(',')}`);
     }, DT * 1000);
   } catch (e) { console.log('tidak bisa mendengar suara Mac:', e.message); }
 }
